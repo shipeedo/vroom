@@ -6,7 +6,11 @@
 # Variables.
 CXX ?= g++
 USE_ROUTING ?= true
-CXXFLAGS = -MMD -MP -I. -std=c++20 -Wextra -Wpedantic -Wall -O3 -DASIO_STANDALONE -DUSE_ROUTING=$(USE_ROUTING)
+# Added to CXXFLAGS, e.g. for release builds (see Dockerfile). Setting
+# CXXFLAGS on the command line instead would drop the flags appended
+# below for libosrm and glpk.
+EXTRA_CXXFLAGS ?=
+CXXFLAGS = -MMD -MP -I. -std=c++20 -Wextra -Wpedantic -Wall -O3 -DASIO_STANDALONE -DUSE_ROUTING=$(USE_ROUTING) $(EXTRA_CXXFLAGS)
 LDLIBS = -lpthread
 
 # Using all cpp files in current directory.

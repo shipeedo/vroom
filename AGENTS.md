@@ -16,7 +16,25 @@ make CXXFLAGS="-I. -I/opt/homebrew/include -std=c++20 -O3 -DASIO_STANDALONE -DUS
 ```
 
 The binary is written to `bin/vroom`. Leaving out `-DNDEBUG` keeps
-`assert` checks on, which is what you want while testing changes.
+`assert` checks on, which is what you want while testing changes. The
+Docker image builds with `-DNDEBUG` and gcc inlining parameters, passed
+through `EXTRA_CXXFLAGS` (see `Dockerfile`).
+
+## Performance
+
+Changes to the solver's hot paths should keep its output identical.
+Compare routes from the old and new binaries with `-t 1`: with more
+threads, upstream can return different routes of equal cost from one
+run to the next.
+
+- `Amount` stores up to 4 values inline, without a heap allocation.
+- `SolutionState::update_costs` computes the per-vehicle `*_evals`
+  once for each group of vehicles with the same costs, type and start
+  (`_evals_rep`).
+- SwapStar reuses `find_top_3_insertions` results while a route is
+  unchanged (`top_3_insertions`, keyed by `route_version`, which
+  `update_costs` and `update_route_eval` bump). Debug builds check
+  each reused value against a fresh one.
 
 ## Testing
 

@@ -21,10 +21,17 @@ RUN git clone --depth 1 --branch "$VROOM_EXPRESS_RELEASE" \
       https://github.com/VROOM-Project/vroom-express.git /vroom-express
 
 # Build vroom from this checkout (submodules must be checked out).
+#
+# Release flags: -DNDEBUG turns off the asserts in the solver's inner
+# loops. The gcc --param values let it inline small helpers into the
+# very large local search functions, which it otherwise gives up on.
+# Together they cut solving CPU time by about 10%. Don't add -flto:
+# with gcc it made solving 7-24% slower.
+ARG VROOM_RELEASE_CXXFLAGS="-DNDEBUG --param large-function-growth=2000 --param inline-unit-growth=200 --param max-inline-insns-single=400"
 COPY . /vroom
 RUN test -f /vroom/include/cxxopts/include/cxxopts.hpp \
       || (echo "Missing submodules: run 'git submodule update --init'" && exit 1)
-RUN make -C /vroom/src -j"$(nproc)" \
+RUN make -C /vroom/src -j"$(nproc)" EXTRA_CXXFLAGS="$VROOM_RELEASE_CXXFLAGS" \
     && /vroom/bin/vroom --help > /dev/null
 
 FROM node:24-trixie-slim
