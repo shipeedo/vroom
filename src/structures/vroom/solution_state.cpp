@@ -15,6 +15,19 @@ All rights reserved (see LICENSE).
 
 namespace vroom::utils {
 
+namespace {
+// Whether vehicles v1 and v2 always get the same values in the
+// *_evals members filled by SolutionState::update_costs.
+bool same_route_evals(const Vehicle& v1, const Vehicle& v2) {
+  return v1.cost_wrapper.has_same_evals(v2.cost_wrapper) &&
+         v1.type == v2.type &&
+         v1.costs.per_task_hour == v2.costs.per_task_hour &&
+         v1.has_start() == v2.has_start() &&
+         (!v1.has_start() ||
+          v1.start.value().index() == v2.start.value().index());
+}
+} // namespace
+
 SolutionState::SolutionState(const Input& input)
   : _input(input),
     _nb_vehicles(_input.vehicles.size()),
@@ -45,7 +58,18 @@ SolutionState::SolutionState(const Input& input)
     weak_insertion_ranks_begin(_nb_vehicles),
     weak_insertion_ranks_end(_nb_vehicles),
     route_evals(_nb_vehicles),
-    route_bbox(_nb_vehicles, BBox()) {
+    route_bbox(_nb_vehicles, BBox()),
+    route_version(_nb_vehicles, 1),
+    top_3_insertions(_nb_vehicles),
+    top_3_insertions_version(_nb_vehicles) {
+  _evals_rep.reserve(_nb_vehicles);
+  for (Index v = 0; v < _nb_vehicles; ++v) {
+    Index rep = 0;
+    while (!same_route_evals(_input.vehicles[rep], _input.vehicles[v])) {
+      ++rep;
+    }
+    _evals_rep.push_back(rep);
+  }
 }
 
 void SolutionState::setup(const RawRoute& r) {
@@ -84,27 +108,40 @@ void SolutionState::update_costs(const RawRoute& raw_route) {
   const auto v = raw_route.v_rank;
   const auto& route = raw_route.route;
 
-  fwd_evals[v] =
-    std::vector<std::vector<Eval>>(_nb_vehicles,
-                                   std::vector<Eval>(route.size()));
-  bwd_evals[v] =
-    std::vector<std::vector<Eval>>(_nb_vehicles,
-                                   std::vector<Eval>(route.size()));
+  // Every route change goes through here or update_route_eval.
+  ++route_version[v];
 
-  fwd_setup_evals[v] =
-    std::vector<std::vector<Eval>>(_nb_vehicles,
-                                   std::vector<Eval>(route.size()));
-  bwd_setup_evals[v] =
-    std::vector<std::vector<Eval>>(_nb_vehicles,
-                                   std::vector<Eval>(route.size()));
-
-  service_evals[v] =
-    std::vector<std::vector<Eval>>(_nb_vehicles,
-                                   std::vector<Eval>(route.size()));
-
-  if (route.empty()) {
-    return;
+  // Reuse existing storage, values are only computed for vehicles
+  // that are their own representative and copied for the others.
+  for (Index v_rank = 0; v_rank < _nb_vehicles; ++v_rank) {
+    if (_evals_rep[v_rank] == v_rank) {
+      fwd_evals[v][v_rank].assign(route.size(), Eval());
+      bwd_evals[v][v_rank].assign(route.size(), Eval());
+      fwd_setup_evals[v][v_rank].assign(route.size(), Eval());
+      bwd_setup_evals[v][v_rank].assign(route.size(), Eval());
+      service_evals[v][v_rank].assign(route.size(), Eval());
+    }
   }
+
+  if (!route.empty()) {
+    update_rep_costs(raw_route);
+  }
+
+  for (Index v_rank = 0; v_rank < _nb_vehicles; ++v_rank) {
+    if (const auto rep = _evals_rep[v_rank]; rep != v_rank) {
+      fwd_evals[v][v_rank] = fwd_evals[v][rep];
+      bwd_evals[v][v_rank] = bwd_evals[v][rep];
+      fwd_setup_evals[v][v_rank] = fwd_setup_evals[v][rep];
+      bwd_setup_evals[v][v_rank] = bwd_setup_evals[v][rep];
+      service_evals[v][v_rank] = service_evals[v][rep];
+    }
+  }
+}
+
+void SolutionState::update_rep_costs(const RawRoute& raw_route) {
+  const auto v = raw_route.v_rank;
+  const auto& route = raw_route.route;
+  assert(!route.empty());
 
   // Handle evals for first job.
   const auto& first_job = _input.jobs[route[0]];
@@ -113,6 +150,9 @@ void SolutionState::update_costs(const RawRoute& raw_route) {
   const auto last_index = last_job.index();
 
   for (Index v_rank = 0; v_rank < _nb_vehicles; ++v_rank) {
+    if (_evals_rep[v_rank] != v_rank) {
+      continue;
+    }
     fwd_evals[v][v_rank][0] = Eval();
     bwd_evals[v][v_rank][0] = Eval();
 
@@ -142,6 +182,9 @@ void SolutionState::update_costs(const RawRoute& raw_route) {
     const bool apply_setup = (previous_index != current_index);
 
     for (Index v_rank = 0; v_rank < _nb_vehicles; ++v_rank) {
+      if (_evals_rep[v_rank] != v_rank) {
+        continue;
+      }
       const auto& vehicle = _input.vehicles[v_rank];
       fwd_evals[v][v_rank][i] = fwd_evals[v][v_rank][i - 1] +
                                 vehicle.eval(previous_index, current_index);
@@ -169,6 +212,9 @@ void SolutionState::update_costs(const RawRoute& raw_route) {
     const bool apply_setup = (previous_job.index() != current_job.index());
 
     for (Index v_rank = 0; v_rank < _nb_vehicles; ++v_rank) {
+      if (_evals_rep[v_rank] != v_rank) {
+        continue;
+      }
       bwd_setup_evals[v][v_rank][i - 1] = bwd_setup_evals[v][v_rank][i];
       if (apply_setup) {
         const auto& vehicle = _input.vehicles[v_rank];
@@ -542,26 +588,22 @@ void SolutionState::set_insertion_ranks(const RawRoute& raw_route) {
   const auto v = raw_route.v_rank;
   const auto& route = raw_route.route;
 
-  insertion_ranks_end[v] =
-    std::vector<Index>(_input.jobs.size(), route.size() + 1);
-  insertion_ranks_begin[v] = std::vector<Index>(_input.jobs.size(), 0);
+  insertion_ranks_end[v].assign(_input.jobs.size(), route.size() + 1);
+  insertion_ranks_begin[v].assign(_input.jobs.size(), 0);
 
-  weak_insertion_ranks_end[v] =
-    std::vector<Index>(_input.jobs.size(), route.size() + 1);
-  weak_insertion_ranks_begin[v] = std::vector<Index>(_input.jobs.size(), 0);
+  weak_insertion_ranks_end[v].assign(_input.jobs.size(), route.size() + 1);
+  weak_insertion_ranks_begin[v].assign(_input.jobs.size(), 0);
 }
 
 void SolutionState::set_insertion_ranks(const TWRoute& tw_r) {
   const auto v = tw_r.v_rank;
   const auto& route = tw_r.route;
 
-  insertion_ranks_end[v] =
-    std::vector<Index>(_input.jobs.size(), route.size() + 1);
-  insertion_ranks_begin[v] = std::vector<Index>(_input.jobs.size(), 0);
+  insertion_ranks_end[v].assign(_input.jobs.size(), route.size() + 1);
+  insertion_ranks_begin[v].assign(_input.jobs.size(), 0);
 
-  weak_insertion_ranks_end[v] =
-    std::vector<Index>(_input.jobs.size(), route.size() + 1);
-  weak_insertion_ranks_begin[v] = std::vector<Index>(_input.jobs.size(), 0);
+  weak_insertion_ranks_end[v].assign(_input.jobs.size(), route.size() + 1);
+  weak_insertion_ranks_begin[v].assign(_input.jobs.size(), 0);
 
   if (tw_r.empty()) {
     return;
@@ -684,6 +726,7 @@ void SolutionState::update_route_eval(const RawRoute& raw_route) {
   const auto v = raw_route.v_rank;
 
   route_evals[v] = route_eval_for_vehicle(_input, v, raw_route.route);
+  ++route_version[v];
 }
 
 void SolutionState::update_route_bbox(const RawRoute& raw_route) {

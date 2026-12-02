@@ -54,6 +54,21 @@ public:
     return _cost_based_on_metrics;
   }
 
+  // True if duration, distance and cost are the same as for other
+  // between any two locations.
+  bool has_same_evals(const CostWrapper& other) const {
+    return discrete_duration_factor == other.discrete_duration_factor &&
+           duration_matrix_size == other.duration_matrix_size &&
+           duration_data == other.duration_data &&
+           distance_matrix_size == other.distance_matrix_size &&
+           distance_data == other.distance_data &&
+           cost_matrix_size == other.cost_matrix_size &&
+           cost_data == other.cost_data &&
+           discrete_duration_cost_factor ==
+             other.discrete_duration_cost_factor &&
+           discrete_distance_cost_factor == other.discrete_distance_cost_factor;
+  }
+
   bool has_same_variable_costs(const CostWrapper& other) const {
     return (this->discrete_duration_cost_factor ==
             other.discrete_duration_cost_factor) &&

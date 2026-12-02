@@ -103,9 +103,16 @@ RouteInsertion compute_best_insertion_pd(const Input& input,
 
   result.eval = cost_threshold;
 
+  // This is called for every shipment and route pair in some
+  // operators, so scratch storage is kept from one call to the next
+  // instead of being allocated each time.
+  thread_local std::vector<Eval> d_adds;
+  thread_local std::vector<unsigned char> valid_delivery_insertions;
+  thread_local std::vector<Index> modified_with_pd;
+
   // Pre-compute cost of addition for matching delivery.
-  std::vector<Eval> d_adds(route.size() + 1);
-  std::vector<unsigned char> valid_delivery_insertions(route.size() + 1, false);
+  d_adds.assign(route.size() + 1, Eval());
+  valid_delivery_insertions.assign(route.size() + 1, false);
 
   const auto begin_d_rank = sol_state.insertion_ranks_begin[v][j + 1];
   const auto end_d_rank = sol_state.insertion_ranks_end[v][j + 1];
@@ -146,10 +153,7 @@ RouteInsertion compute_best_insertion_pd(const Input& input,
     }
 
     // Build replacement sequence for current insertion.
-    std::vector<Index> modified_with_pd;
-    if (pickup_r <= end_d_rank) {
-      modified_with_pd.reserve(end_d_rank - pickup_r + 2);
-    }
+    modified_with_pd.clear();
     modified_with_pd.push_back(j);
 
     Amount modified_delivery = input.zero_amount();

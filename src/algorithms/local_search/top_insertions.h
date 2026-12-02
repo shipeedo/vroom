@@ -17,6 +17,9 @@ namespace vroom::ls {
 struct InsertionOption {
   Eval eval;
   Index rank;
+
+  friend bool operator==(const InsertionOption& lhs,
+                         const InsertionOption& rhs) = default;
 };
 
 using ThreeInsertions = std::array<InsertionOption, 3>;

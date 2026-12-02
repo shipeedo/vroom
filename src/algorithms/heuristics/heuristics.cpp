@@ -256,6 +256,12 @@ inline Eval fill_route(const Input& input,
   // Store bounds to be able to cut out some loops.
   UnassignedCosts unassigned_costs(input, route, unassigned);
 
+  // Scratch storage for shipment insertion, reused across jobs and
+  // insertion ranks.
+  std::vector<Eval> d_adds;
+  std::vector<unsigned char> valid_delivery_insertions;
+  std::vector<Index> modified_with_pd;
+
   bool keep_going = true;
   while (keep_going) {
     keep_going = false;
@@ -323,9 +329,8 @@ inline Eval fill_route(const Input& input,
         }
 
         // Pre-compute cost of addition for matching delivery.
-        std::vector<Eval> d_adds(route.route.size() + 1);
-        std::vector<unsigned char> valid_delivery_insertions(
-          route.route.size() + 1);
+        d_adds.assign(route.route.size() + 1, Eval());
+        valid_delivery_insertions.assign(route.route.size() + 1, 0);
 
         for (unsigned d_rank = 0; d_rank <= route.route.size(); ++d_rank) {
           d_adds[d_rank] = utils::addition_eval(input,
@@ -356,8 +361,7 @@ inline Eval fill_route(const Input& input,
           }
 
           // Build replacement sequence for current insertion.
-          std::vector<Index> modified_with_pd;
-          modified_with_pd.reserve(route.size() - pickup_r + 2);
+          modified_with_pd.clear();
           modified_with_pd.push_back(job_rank);
 
           Amount modified_delivery = input.zero_amount();

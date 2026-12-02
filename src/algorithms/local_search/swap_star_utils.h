@@ -169,6 +169,31 @@ inline InsertionRange get_insert_range(const std::vector<Index>& s_route,
   return insert;
 }
 
+// Same as find_top_3_insertions(input, j, r), reusing the value
+// computed for the current version of route r if any.
+template <class Route>
+const ThreeInsertions&
+cached_top_3_insertions(const Input& input,
+                        const utils::SolutionState& sol_state,
+                        Index j,
+                        const Route& r) {
+  const auto v = r.v_rank;
+  auto& insertions = sol_state.top_3_insertions[v];
+  auto& versions = sol_state.top_3_insertions_version[v];
+  if (insertions.empty()) {
+    insertions.resize(input.jobs.size());
+    versions.resize(input.jobs.size(), 0);
+  }
+
+  if (versions[j] != sol_state.route_version[v]) {
+    insertions[j] = find_top_3_insertions(input, j, r);
+    versions[j] = sol_state.route_version[v];
+  }
+  assert(insertions[j] == find_top_3_insertions(input, j, r));
+
+  return insertions[j];
+}
+
 template <class Route>
 SwapChoice compute_best_swap_star_choice(const Input& input,
                                          const utils::SolutionState& sol_state,
@@ -186,7 +211,7 @@ SwapChoice compute_best_swap_star_choice(const Input& input,
     if (input.jobs[source_job_rank].type == JOB_TYPE::SINGLE &&
         input.vehicle_ok_with_job(t_vehicle, source_job_rank)) {
       top_insertions_in_target[s_rank] =
-        find_top_3_insertions(input, source_job_rank, target);
+        cached_top_3_insertions(input, sol_state, source_job_rank, target);
     }
   }
 
@@ -198,7 +223,7 @@ SwapChoice compute_best_swap_star_choice(const Input& input,
     if (input.jobs[target_job_rank].type == JOB_TYPE::SINGLE &&
         input.vehicle_ok_with_job(s_vehicle, target_job_rank)) {
       top_insertions_in_source[t_rank] =
-        find_top_3_insertions(input, target_job_rank, source);
+        cached_top_3_insertions(input, sol_state, target_job_rank, source);
     }
   }
 
@@ -217,21 +242,56 @@ SwapChoice compute_best_swap_star_choice(const Input& input,
   const auto& t_delivery_margin = target.delivery_margin();
   const auto& t_pickup_margin = target.pickup_margin();
 
+  // Allocated once and cleared for each (s_rank, t_rank) pair as
+  // this is the innermost loop.
+  constexpr std::size_t MAX_SWAP_CHOICES = 16;
+  std::vector<SwapChoice> swap_choice_options;
+  swap_choice_options.reserve(MAX_SWAP_CHOICES);
+
+  // sol_state.node_gains contains the Delta value we're looking for
+  // except in the case of a single-step route with a start and end,
+  // where the start->end cost is not accounted for.
+  const auto source_start_end_cost =
+    (source.size() == 1 && s_v.has_start() && s_v.has_end())
+      ? s_v.eval(s_v.start.value().index(), s_v.end.value().index())
+      : Eval();
+  const auto target_start_end_cost =
+    (target.size() == 1 && t_v.has_start() && t_v.has_end())
+      ? t_v.eval(t_v.start.value().index(), t_v.end.value().index())
+      : Eval();
+
+  // Highest target_delta cost among target ranks looked at below. The
+  // bound check on source_delta + target_delta only compares costs
+  // (Eval::operator<=) and best_gain never decreases, so if it fails
+  // with this value it fails for all target ranks.
+  bool has_target_candidate = false;
+  Cost max_target_delta_cost = std::numeric_limits<Cost>::min();
+  for (unsigned t_rank = 0; t_rank < target.route.size(); ++t_rank) {
+    if (top_insertions_in_source[t_rank][0].eval != NO_EVAL) {
+      has_target_candidate = true;
+      max_target_delta_cost =
+        std::max(max_target_delta_cost,
+                 (sol_state.node_gains[t_vehicle][t_rank] -
+                  target_start_end_cost)
+                   .cost);
+    }
+  }
+  if (!has_target_candidate) {
+    return best_choice;
+  }
+
   for (unsigned s_rank = 0; s_rank < source.route.size(); ++s_rank) {
     const auto& target_insertions = top_insertions_in_target[s_rank];
     if (target_insertions[0].eval == NO_EVAL) {
       continue;
     }
 
-    // sol_state.node_gains contains the Delta value we're looking for
-    // except in the case of a single-step route with a start and end,
-    // where the start->end cost is not accounted for.
-    const auto source_start_end_cost =
-      (source.size() == 1 && s_v.has_start() && s_v.has_end())
-        ? s_v.eval(s_v.start.value().index(), s_v.end.value().index())
-        : Eval();
     const auto source_delta =
       sol_state.node_gains[s_vehicle][s_rank] - source_start_end_cost;
+
+    if (source_delta.cost + max_target_delta_cost <= best_gain.cost) {
+      continue;
+    }
 
     for (unsigned t_rank = 0; t_rank < target.route.size(); ++t_rank) {
       const auto& source_insertions = top_insertions_in_source[t_rank];
@@ -239,11 +299,6 @@ SwapChoice compute_best_swap_star_choice(const Input& input,
         continue;
       }
 
-      // Same as above.
-      const auto target_start_end_cost =
-        (target.size() == 1 && t_v.has_start() && t_v.has_end())
-          ? t_v.eval(t_v.start.value().index(), t_v.end.value().index())
-          : Eval();
       const auto target_delta =
         sol_state.node_gains[t_vehicle][t_rank] - target_start_end_cost;
 
@@ -265,9 +320,7 @@ SwapChoice compute_best_swap_star_choice(const Input& input,
                                    source.route,
                                    s_rank);
 
-      std::vector<SwapChoice> swap_choice_options;
-      constexpr std::size_t MAX_SWAP_CHOICES = 16;
-      swap_choice_options.reserve(MAX_SWAP_CHOICES);
+      swap_choice_options.clear();
 
       // Options for in-place insertion in source route include
       // in-place insertion in target route and other relevant

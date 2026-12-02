@@ -12,6 +12,11 @@
 
 ### Changed
 
+#### Internals
+
+- Faster local search: inline storage for small `Amount`s, fewer allocations, SwapStar insertion cache and per-vehicle costs computed once per group of identical vehicles
+- Docker image built with `-DNDEBUG` and gcc inlining parameters
+
 #### Refactoring
 
 - Added an `OsrmRoutedWrapper` class that groups together the features common to other types of OSRM wrappers (#1373)
