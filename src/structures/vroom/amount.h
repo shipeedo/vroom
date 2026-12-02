@@ -10,6 +10,7 @@ All rights reserved (see LICENSE).
 
 */
 
+#include <array>
 #include <cassert>
 #include <vector>
 
@@ -83,34 +84,70 @@ bool operator==(const AmountExpression<E1>& lhs,
 
 class Amount : public AmountExpression<Amount> {
 
-  std::vector<Capacity> elems;
+  // Amounts are created and copied in the innermost local search
+  // loops, so small ones are stored inline to avoid a heap
+  // allocation each time. Larger ones fall back to _heap.
+  static constexpr std::size_t INLINE_SIZE = 4;
+
+  std::size_t _size{0};
+  std::array<Capacity, INLINE_SIZE> _inline {};
+  std::vector<Capacity> _heap;
+
+  bool is_inline() const {
+    return _size <= INLINE_SIZE;
+  }
+
+  const Capacity* data() const {
+    return is_inline() ? _inline.data() : _heap.data();
+  }
+
+  Capacity* data() {
+    return is_inline() ? _inline.data() : _heap.data();
+  }
 
 public:
   Amount() = default;
 
-  explicit Amount(std::size_t size) : elems(size, 0){};
+  explicit Amount(std::size_t size) : _size(size) {
+    if (!is_inline()) {
+      _heap.assign(size, 0);
+    }
+  };
 
-  template <typename E> Amount(const AmountExpression<E>& u) {
-    elems.resize(u.size());
-    for (std::size_t i = 0; i < u.size(); ++i) {
-      elems[i] = u[i];
+  template <typename E> Amount(const AmountExpression<E>& u) : _size(u.size()) {
+    if (!is_inline()) {
+      _heap.resize(_size);
+    }
+    auto* d = data();
+    for (std::size_t i = 0; i < _size; ++i) {
+      d[i] = u[i];
     }
   }
 
   void push_back(Capacity c) {
-    elems.push_back(c);
+    if (_size < INLINE_SIZE) {
+      _inline[_size] = c;
+    } else {
+      if (_size == INLINE_SIZE) {
+        _heap.assign(_inline.begin(), _inline.end());
+      }
+      _heap.push_back(c);
+    }
+    ++_size;
   }
 
   Capacity operator[](std::size_t i) const {
-    return elems[i];
+    assert(i < _size);
+    return data()[i];
   }
 
   Capacity& operator[](std::size_t i) {
-    return elems[i];
+    assert(i < _size);
+    return data()[i];
   }
 
   std::size_t size() const {
-    return elems.size();
+    return _size;
   }
 
   Amount& operator+=(const Amount& rhs) {
@@ -131,7 +168,7 @@ public:
 
 #if USE_PYTHON_BINDINGS
   Capacity* get_data() {
-    return elems.data();
+    return data();
   };
 #endif
 

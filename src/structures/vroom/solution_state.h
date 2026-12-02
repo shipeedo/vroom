@@ -10,6 +10,7 @@ All rights reserved (see LICENSE).
 
 */
 
+#include "algorithms/local_search/top_insertions.h"
 #include "structures/typedefs.h"
 #include "structures/vroom/bbox.h"
 #include "structures/vroom/input/input.h"
@@ -21,6 +22,16 @@ class SolutionState {
 private:
   const Input& _input;
   const std::size_t _nb_vehicles;
+
+  // _evals_rep[v] is the lowest vehicle rank whose values in
+  // fwd_evals, bwd_evals, service_evals, fwd_setup_evals and
+  // bwd_setup_evals are always the same as for vehicle v, so they
+  // are only computed once per group of such vehicles.
+  std::vector<Index> _evals_rep;
+
+  // Part of update_costs for non-empty routes, filling values for
+  // representative vehicles only.
+  void update_rep_costs(const RawRoute& raw_route);
 
 public:
   // Store unassigned jobs.
@@ -134,6 +145,20 @@ public:
   // Store bbox for all routes tasks (not including vehicle start and
   // end).
   std::vector<BBox> route_bbox;
+
+  // route_version[v] changes each time route for vehicle v is
+  // modified (bumped in update_costs and update_route_eval, which run
+  // after every route change), so values computed for a given route
+  // version can be reused until then.
+  std::vector<unsigned> route_version;
+
+  // Cache for SwapStar: top_3_insertions[v][j] stores the result of
+  // ls::find_top_3_insertions for job j in route for vehicle v. It is
+  // valid only if top_3_insertions_version[v][j] matches
+  // route_version[v]. Rows are allocated on first use. Mutable as it
+  // is filled while evaluating operators that only read the state.
+  mutable std::vector<std::vector<ls::ThreeInsertions>> top_3_insertions;
+  mutable std::vector<std::vector<unsigned>> top_3_insertions_version;
 
   explicit SolutionState(const Input& input);
 
